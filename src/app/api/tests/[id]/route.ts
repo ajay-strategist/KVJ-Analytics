@@ -3,6 +3,7 @@ import { getAdminClient, verifyAndEnsureStudentEnrollment } from "@/lib/supabase
 import { adminToken } from "@/lib/adminAuth";
 import { evaluateStudentCode } from "@/lib/codeEvaluator";
 import { authenticateStudentRequest, getAuthorizedStudentRole } from "@/lib/sessionAuth";
+import { syncMarksToGoogleSheet } from "@/lib/googleSheetsMarksSync";
 
 function stripAnswers(type: string, config: any) {
   if (!config) return {};
@@ -187,7 +188,7 @@ export async function GET(
 
     // 2. Fetch mock test details and questions in ONE roundtrip
     const [testRes, qRes] = await Promise.all([
-      db.from("mock_tests").select("*, courses(slug)").eq("id", id).maybeSingle(),
+      db.from("mock_tests").select("*, courses(slug, title)").eq("id", id).maybeSingle(),
       db.from("student_questions_view").select("*").eq("test_id", id).order("display_order", { ascending: true }).order("id", { ascending: true }),
     ]);
 
@@ -349,7 +350,7 @@ export async function POST(
 
     // 2. Fetch mock test details and real questions with configs in ONE roundtrip
     const [testRes, qRes] = await Promise.all([
-      db.from("mock_tests").select("*, courses(slug)").eq("id", id).maybeSingle(),
+      db.from("mock_tests").select("*, courses(slug, title)").eq("id", id).maybeSingle(),
       db.from("questions").select("*").eq("test_id", id).order("display_order", { ascending: true }).order("id", { ascending: true }),
     ]);
 
@@ -720,6 +721,25 @@ export async function POST(
         attemptId = resInsert.data.id;
         console.log("[test_attempts] Full insert succeeded. attemptId:", attemptId);
       }
+
+      // Sync newly saved test mark to Google Sheets (non-blocking if unconfigured)
+      const courseTitle =
+        (test as any)?.courses?.title ||
+        (test as any)?.courses?.[0]?.title ||
+        courseSlug ||
+        "Course";
+      await syncMarksToGoogleSheet({
+        db,
+        userId: user.id,
+        fallbackName: (user as any)?.user_metadata?.name || (user as any)?.user_metadata?.full_name,
+        fallbackEmail: user.email,
+        course: courseTitle,
+        topicName: test.title || id,
+        startedAt,
+        submittedAt: fullRecord.submitted_at,
+        mark: earnedMarks,
+        maximumMarks: totalPossibleMarks,
+      });
     }
 
     // 7. Return graded result details

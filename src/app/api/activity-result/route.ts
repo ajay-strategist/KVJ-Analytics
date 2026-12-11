@@ -2,12 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAdminClient, verifyAndEnsureStudentEnrollment } from "@/lib/supabaseAdmin";
 import { authenticateStudentRequest, getAuthorizedStudentRole } from "@/lib/sessionAuth";
 import { cacheGet, cacheSet } from "@/shared/cache/redis";
+import { syncMarksToGoogleSheet } from "@/lib/googleSheetsMarksSync";
 
 interface LessonMeta {
   id: string;
+  title: string;
   max_score: number | null;
   kind: string;
   course_slug: string | null;
+  course_title: string | null;
 }
 
 async function getCachedLessonMeta(db: any, lessonId: string, fallbackCourseSlug: string): Promise<LessonMeta | null> {
@@ -19,13 +22,15 @@ async function getCachedLessonMeta(db: any, lessonId: string, fallbackCourseSlug
     .from("lessons")
     .select(`
       id,
+      title,
       max_score,
       kind,
       modules (
         id,
         courses (
           id,
-          slug
+          slug,
+          title
         )
       )
     `)
@@ -34,14 +39,20 @@ async function getCachedLessonMeta(db: any, lessonId: string, fallbackCourseSlug
 
   if (error || !lesson) return null;
 
-  const lessonRecord = lesson as unknown as { modules?: { courses?: { slug?: string } } };
+  const lessonRecord = lesson as unknown as {
+    title?: string;
+    modules?: { courses?: { slug?: string; title?: string } };
+  };
   const authenticCourseSlug = lessonRecord?.modules?.courses?.slug || fallbackCourseSlug;
+  const authenticCourseTitle = lessonRecord?.modules?.courses?.title || authenticCourseSlug;
 
   const meta: LessonMeta = {
     id: lesson.id,
+    title: lesson.title || "Lesson Activity",
     max_score: lesson.max_score !== null && lesson.max_score !== undefined ? Number(lesson.max_score) : null,
     kind: lesson.kind,
     course_slug: authenticCourseSlug,
+    course_title: authenticCourseTitle,
   };
 
   await cacheSet(cacheKey, meta, 300); // 5 minutes TTL
@@ -62,7 +73,7 @@ export async function POST(req: NextRequest) {
   const user = auth.user;
 
   try {
-    const { lessonId, score: rawScore, maxScore: rawMaxScore, courseSlug } = await req.json();
+    const { lessonId, score: rawScore, maxScore: rawMaxScore, courseSlug, timeTaken } = await req.json();
 
     if (!lessonId || rawScore === undefined || !courseSlug) {
       return NextResponse.json(
@@ -148,6 +159,19 @@ export async function POST(req: NextRequest) {
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
+
+    await syncMarksToGoogleSheet({
+      db,
+      userId: user.id,
+      fallbackName: (user as any)?.user_metadata?.name || (user as any)?.user_metadata?.full_name,
+      fallbackEmail: user.email,
+      course: lessonMeta.course_title || authenticCourseSlug || "Course",
+      topicName: lessonMeta.title || lessonId,
+      submittedAt: data?.submitted_at,
+      timeTakenText: timeTaken ? String(timeTaken) : undefined,
+      mark: finalScore,
+      maximumMarks: authoritativeMax,
+    });
 
     return NextResponse.json({ success: true, result: data });
   } catch (err: any) {
