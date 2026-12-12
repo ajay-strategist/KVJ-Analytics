@@ -127,26 +127,30 @@ export function normalizeQuestionConfig(q: any) {
   config = config || {};
 
   if (q.type === "single" || q.type === "multiple") {
-    if (!config?.options || !Array.isArray(config.options) || config.options.length === 0) {
+    const { correctIndex: existingIndex, correctIndexes: existingIndexes, ...baseConfig } = config;
+    const answerKeyField =
+      q.type === "single"
+        ? { correctIndex: existingIndex ?? 0 }
+        : { correctIndexes: Array.isArray(existingIndexes) ? existingIndexes : [0] };
+
+    if (!baseConfig?.options || !Array.isArray(baseConfig.options) || baseConfig.options.length === 0) {
       config = {
-        ...config,
+        ...baseConfig,
         options: ["Option 1", "Option 2"],
         optionImages: ["", ""],
-        correctIndex: config?.correctIndex ?? 0,
-        correctIndexes: config?.correctIndexes ?? [0],
+        ...answerKeyField,
       };
     } else {
-      const optImgs = Array.isArray(config.optionImages)
-        ? [...config.optionImages]
-        : config.options.map((opt: string) => isImageUrl(opt) ? opt : "");
-      while (optImgs.length < config.options.length) {
+      const optImgs = Array.isArray(baseConfig.optionImages)
+        ? [...baseConfig.optionImages]
+        : baseConfig.options.map((opt: string) => isImageUrl(opt) ? opt : "");
+      while (optImgs.length < baseConfig.options.length) {
         optImgs.push("");
       }
       config = {
-        ...config,
+        ...baseConfig,
         optionImages: optImgs,
-        correctIndex: config?.correctIndex ?? 0,
-        correctIndexes: config?.correctIndexes ?? [0],
+        ...answerKeyField,
       };
     }
   } else if (q.type === "truefalse") {
@@ -547,7 +551,13 @@ export function QuestionBuilder({ testId }: QuestionBuilderProps) {
     const method = isNew ? "POST" : "PATCH";
 
     let processedConfig = questionForm.config;
-    if (questionForm.type === "code") {
+    if (questionForm.type === "single" && processedConfig && typeof processedConfig === "object") {
+      processedConfig = { ...processedConfig };
+      delete processedConfig.correctIndexes;
+    } else if (questionForm.type === "multiple" && processedConfig && typeof processedConfig === "object") {
+      processedConfig = { ...processedConfig };
+      delete processedConfig.correctIndex;
+    } else if (questionForm.type === "code") {
       const cleanTestCases = (questionForm.config?.testCases || [])
         .filter((tc: any) => tc.expectedOutput && tc.expectedOutput.trim())
         .map((tc: any) => ({

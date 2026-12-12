@@ -49,9 +49,22 @@ function doGet() {
   ).setMimeType(ContentService.MimeType.JSON);
 }
 
+function toRow_(item) {
+  return [
+    item.timestamp || Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd HH:mm:ss"),
+    item.phoneNumber ? "'" + String(item.phoneNumber) : "",
+    item.name || "",
+    item.course || "",
+    item.topicName || "",
+    item.timeTaken || "",
+    item.mark !== undefined && item.mark !== null ? Number(item.mark) : "",
+    item.maximumMarks !== undefined && item.maximumMarks !== null ? Number(item.maximumMarks) : "",
+  ];
+}
+
 function doPost(e) {
   const lock = LockService.getScriptLock();
-  lock.waitLock(10000);
+  lock.waitLock(30000);
 
   try {
     if (!e || !e.postData || !e.postData.contents) {
@@ -60,26 +73,35 @@ function doPost(e) {
 
     const payload = JSON.parse(e.postData.contents);
 
-    if (SECRET_TOKEN) {
-      if (payload.secret !== SECRET_TOKEN) {
-        return jsonResponse_({ ok: false, error: "Unauthorized" });
-      }
+    if (SECRET_TOKEN && payload.secret !== SECRET_TOKEN) {
+      return jsonResponse_({ ok: false, error: "Unauthorized" });
     }
 
     const sheet = getOrCreateSheet_();
 
-    const row = [
-      payload.timestamp || Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd HH:mm:ss"),
-      payload.phoneNumber ? "'" + String(payload.phoneNumber) : "",
-      payload.name || "",
-      payload.course || "",
-      payload.topicName || "",
-      payload.timeTaken || "",
-      payload.mark !== undefined && payload.mark !== null ? Number(payload.mark) : "",
-      payload.maximumMarks !== undefined && payload.maximumMarks !== null ? Number(payload.maximumMarks) : "",
-    ];
+    // Batch mode: { secret, clearExisting?: boolean, rows: [...] }
+    if (Array.isArray(payload.rows)) {
+      if (payload.clearExisting && sheet.getLastRow() > 1) {
+        sheet.deleteRows(2, sheet.getLastRow() - 1);
+      }
 
-    sheet.appendRow(row);
+      if (payload.rows.length === 0) {
+        return jsonResponse_({ ok: true, inserted: 0, totalRows: sheet.getLastRow() });
+      }
+
+      const values = payload.rows.map(toRow_);
+      const startRow = sheet.getLastRow() + 1;
+      sheet.getRange(startRow, 1, values.length, HEADERS.length).setValues(values);
+
+      return jsonResponse_({
+        ok: true,
+        inserted: values.length,
+        totalRows: sheet.getLastRow(),
+      });
+    }
+
+    // Single-row mode (live webhook)
+    sheet.appendRow(toRow_(payload));
 
     return jsonResponse_({ ok: true, rowNumber: sheet.getLastRow() });
   } catch (err) {
